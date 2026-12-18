@@ -1,6 +1,7 @@
+import { FRAME_SANDBOX, PREFIX, listenToFrame, type FrameMessage } from './frame';
+
 export const DEFAULT_CHECKOUT_ORIGIN = 'https://pay.vexpay.app';
 const DEFAULT_READY_TIMEOUT_MS = 15_000;
-const PREFIX = 'vexpay:';
 const SECRET_PATTERN = /^([a-z0-9-]+)_secret_[A-Za-z0-9_-]{20,}$/;
 
 export interface CheckoutOptions {
@@ -41,7 +42,7 @@ function normalizeOrigin(origin: string): string {
 }
 
 /**
- * An embedded checkout. Card data and bank codes are entered inside VEXPay's
+ * An embedded checkout. Card data and bank codes are entered inside VEX Pay's
  * iframe and never reach your page — you only receive ids and status codes.
  */
 export class Checkout {
@@ -52,7 +53,7 @@ export class Checkout {
   private iframe: HTMLIFrameElement | null = null;
   private sessionId = '';
   private readyTimer: ReturnType<typeof setTimeout> | undefined;
-  private readonly onMessage = (event: MessageEvent) => this.handleMessage(event);
+  private stopListening: (() => void) | undefined;
 
   constructor(private readonly options: CheckoutOptions) {
     this.slug = parseSecret(options.clientSecret);
@@ -83,18 +84,16 @@ export class Checkout {
 
     const iframe = document.createElement('iframe');
     iframe.src = `${this.origin}/pay/${encodeURIComponent(this.slug)}?embed=1`;
-    iframe.title = 'VEXPay checkout';
+    iframe.title = 'VEX Pay checkout';
     iframe.allow = 'payment';
     // allow-popups-to-escape-sandbox: USDT opens the processor's payment page in a new
     // window, which must run as a normal page (not inherit this iframe's sandbox).
-    iframe.setAttribute(
-      'sandbox',
-      'allow-scripts allow-forms allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation',
-    );
+    iframe.setAttribute('sandbox', FRAME_SANDBOX);
     iframe.style.cssText = 'width:100%;min-height:480px;border:0;display:block;background:transparent;';
     this.iframe = iframe;
 
-    window.addEventListener('message', this.onMessage);
+    // Only our own iframe, on the checkout origin, is trusted.
+    this.stopListening = listenToFrame(this.origin, () => iframe.contentWindow, (data) => this.handleMessage(data));
     container.appendChild(iframe);
 
     // A frame blocked by CSP frame-ancestors never announces itself.
@@ -110,7 +109,8 @@ export class Checkout {
   /** Remove the checkout from the page and stop listening. */
   unmount(): void {
     clearTimeout(this.readyTimer);
-    window.removeEventListener('message', this.onMessage);
+    this.stopListening?.();
+    this.stopListening = undefined;
     this.iframe?.remove();
     this.iframe = null;
   }
@@ -127,12 +127,8 @@ export class Checkout {
     }
   }
 
-  private handleMessage(event: MessageEvent): void {
-    // Only our own iframe, on the checkout origin, is trusted.
-    if (!this.iframe || event.source !== this.iframe.contentWindow || event.origin !== this.origin) return;
-    const data = event.data as { type?: unknown } & Record<string, unknown>;
-    if (!data || typeof data.type !== 'string' || !data.type.startsWith(PREFIX)) return;
-
+  private handleMessage(data: FrameMessage): void {
+    if (!this.iframe) return;
     switch (data.type.slice(PREFIX.length)) {
       case 'ready':
         // The secret goes only to the checkout origin, never '*'.

@@ -2,10 +2,12 @@
 //
 // Needs a running local stack and the sandbox smoke tenant:
 //   VEXPAY_API_URL=http://127.0.0.1:3010
-//   CHECKOUT_ORIGIN=http://127.0.0.1:3011
+//   CHECKOUT_ORIGIN=http://localhost:3011      (localhost: `next dev` never hydrates a 127.0.0.1 page)
 //   VEXPAY_TEST_API_KEY=dev-local-api-key-sandbox   (seeded; test-mode + sandbox provider)
-//   VEXPAY_SANDBOX_OTP=<current sandbox OTP>
+//   VEXPAY_SANDBOX_OTP=<fixed OTP>             optional: otherwise read from @vexpay/shared just before typing
+//                                             (it rotates every 30 s; a value read at start goes stale)
 //   PLAYWRIGHT_CHANNEL=chrome                 optional: use installed Chrome
+//   E2E_TIMEOUT_SCALE=3                       optional: multiply every wait (a busy `next dev` can take ~45 s to hydrate)
 //
 // Prefer: pnpm sdk:smoke (orchestrates session + webhook + this suite).
 import { readFileSync } from 'node:fs';
@@ -23,16 +25,20 @@ const env = (name) => {
 const API = env('VEXPAY_API_URL').replace(/\/$/, '');
 const CHECKOUT_ORIGIN = env('CHECKOUT_ORIGIN').replace(/\/$/, '');
 const API_KEY = env('VEXPAY_TEST_API_KEY');
-const OTP = env('VEXPAY_SANDBOX_OTP');
+const { getSandboxOtpSnapshot } = await import('../../shared/src/sandbox-otp.ts');
+/** The sandbox OTP valid right now (the API accepts this window and the previous one). */
+const currentOtp = () => process.env.VEXPAY_SANDBOX_OTP || getSandboxOtpSnapshot().token;
 const ALLOWED = 'http://localhost:5173';
+const SCALE = Math.max(1, Number(process.env.E2E_TIMEOUT_SCALE) || 1);
+const ms = (n) => Math.round(n * SCALE);
 
-const BUYER = { name: 'Maria Perez', cedulaDigits: '12345678', phoneDigits: '1234567' };
+const BUYER = { name: 'Maria Perez', cedulaDigits: '12345678', phoneDigits: '1873562' };
 
 const bundle = readFileSync(join(here, '../dist/vexpay.global.js'), 'utf8');
 const shopPage = `<!doctype html><html><body>
 <h1>Tienda de prueba</h1>
 <div id="pay"></div>
-<button id="redirect">Pagar en VEXPay</button>
+<button id="redirect">Pagar en VEX Pay</button>
 <script src="/vexpay.global.js"></script>
 <script>
   const q = new URLSearchParams(location.search);
@@ -78,20 +84,21 @@ async function retrieveSession(id) {
 }
 
 const shopUrl = (port, session, timeout) =>
-  `http://localhost:${port}/?secret=${encodeURIComponent(session.clientSecret)}&origin=${encodeURIComponent(CHECKOUT_ORIGIN)}${timeout ? `&timeout=${timeout}` : ''}`;
+  `http://localhost:${port}/?secret=${encodeURIComponent(session.clientSecret)}&origin=${encodeURIComponent(CHECKOUT_ORIGIN)}&timeout=${timeout ?? ms(15_000)}`;
 
 const waitForEvent = (page, name, timeout = 30_000) =>
-  page.waitForFunction((n) => window.__events.some((e) => e.name === n), name, { timeout });
+  page.waitForFunction((n) => window.__events.some((e) => e.name === n), name, { timeout: ms(timeout) });
 
 async function fillBuyer(frame) {
   await frame.locator('#buyer-name').fill(BUYER.name);
   await frame.locator('#buyer-cedula').fill(BUYER.cedulaDigits);
-  await frame.locator('#buyer-phone').fill(BUYER.phoneDigits);
+  // No preselected prefix since #967: a full number (0414 + 7 digits) fills both the prefix and the field.
+  await frame.locator('#buyer-phone').fill(`0414${BUYER.phoneDigits}`);
   await frame.locator('#buyer-bank:not([disabled])').click();
   await frame.getByPlaceholder('Busca por nombre o código').fill('0102');
   await frame.getByRole('dialog').getByRole('button', { name: /Venezuela/ }).first().click();
   await frame.locator('form button[type=submit]').click();
-  await frame.locator('#otp-code').waitFor({ timeout: 20_000 });
+  await frame.locator('#otp-code').waitFor({ timeout: ms(20_000) });
 }
 
 const results = [];
@@ -112,16 +119,22 @@ function assert(condition, message) {
 
 const shops = await Promise.all([startShop(5173), startShop(5174)]);
 const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || undefined, headless: true });
+const newPage = async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(ms(30_000));
+  return page;
+};
 
 await scenario('allowed origin: ready → Pago Móvil → completed, server confirms paid, no buyer data leaks', async () => {
   const session = await createSession();
-  const page = await browser.newPage();
+  const page = await newPage();
   await page.goto(shopUrl(5173, session));
   await waitForEvent(page, 'ready');
 
   const frame = page.frameLocator('iframe');
   await fillBuyer(frame);
-  await frame.locator('#otp-code').fill(OTP);
+  const otp = currentOtp();
+  await frame.locator('#otp-code').fill(otp);
   await frame.locator('form button[type=submit]').click();
   await waitForEvent(page, 'completed');
 
@@ -137,7 +150,7 @@ await scenario('allowed origin: ready → Pago Móvil → completed, server conf
   assert(server.paymentId === completed.payload.paymentId, 'server paymentId matches the event');
 
   const raw = JSON.stringify(await page.evaluate(() => window.__raw));
-  for (const secret of [BUYER.cedulaDigits, BUYER.phoneDigits, OTP, BUYER.name]) {
+  for (const secret of [BUYER.cedulaDigits, BUYER.phoneDigits, otp, BUYER.name]) {
     assert(!raw.includes(secret), `host page received buyer data (${secret}) via postMessage`);
   }
   const origins = new Set((await page.evaluate(() => window.__raw)).map((m) => m.origin));
@@ -147,7 +160,7 @@ await scenario('allowed origin: ready → Pago Móvil → completed, server conf
 
 await scenario('failed attempt emits failed with a code', async () => {
   const session = await createSession();
-  const page = await browser.newPage();
+  const page = await newPage();
   await page.goto(shopUrl(5173, session));
   await waitForEvent(page, 'ready');
   const frame = page.frameLocator('iframe');
@@ -163,17 +176,17 @@ await scenario('failed attempt emits failed with a code', async () => {
 
 await scenario('redirectToCheckout navigates to the hosted page', async () => {
   const session = await createSession();
-  const page = await browser.newPage();
+  const page = await newPage();
   await page.goto(shopUrl(5173, session));
   await page.click('#redirect');
-  await page.waitForURL(`${CHECKOUT_ORIGIN}/pay/**`, { timeout: 20_000 });
+  await page.waitForURL(`${CHECKOUT_ORIGIN}/pay/**`, { timeout: ms(20_000) });
   assert(page.url() === session.url.replace(/^https?:\/\/[^/]+/, CHECKOUT_ORIGIN), `landed on ${page.url()}`);
   await page.close();
 });
 
 await scenario('unlisted origin: checkout is blocked and origin_not_allowed fires', async () => {
   const session = await createSession();
-  const page = await browser.newPage();
+  const page = await newPage();
   await page.goto(shopUrl(5174, session, 5000));
   await waitForEvent(page, 'error', 15_000);
   const events = await page.evaluate(() => window.__events);

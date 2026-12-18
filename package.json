@@ -1,7 +1,7 @@
 {
   "name": "@vexpay/js",
-  "version": "0.3.0",
-  "description": "Embed the VEXPay checkout on your website \u2014 Pago M\u00f3vil C2P and cards, with payment details kept on VEXPay's origin.",
+  "version": "0.4.0",
+  "description": "Embed the VEX Pay checkout on your website \u2014 Pago M\u00f3vil C2P and cards, with payment details kept on VEX Pay's origin.",
   "license": "MIT",
   "keywords": [
     "vexpay",
@@ -11,7 +11,11 @@
     "pago movil",
     "embedded checkout"
   ],
-  "homepage": "https://github.com/chuventures/vexpay-js#readme",
+  "homepage": "https://vexpay.app/desarrolladores",
+  "author": {
+    "name": "VEX Pay",
+    "url": "https://vexpay.app"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/chuventures/vexpay-js.git"

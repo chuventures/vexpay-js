@@ -7,5 +7,11 @@ export {
   type CheckoutEvents,
   type CheckoutOptions,
 } from './checkout';
+export {
+  onboard,
+  type OnboardHandle,
+  type OnboardOptions,
+  type OnboardStatus,
+} from './onboard';
 
-export const VERSION = '0.3.0';
+export const VERSION = '0.4.0';

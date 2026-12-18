@@ -1,1 +1,3 @@
 dist/
+.hallmark/
+e2e/.results/

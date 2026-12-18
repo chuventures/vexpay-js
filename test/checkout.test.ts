@@ -47,7 +47,7 @@ describe('checkout()', () => {
     expect(iframe.getAttribute('sandbox')).not.toContain('allow-top-navigation ');
     // USDT hands the buyer to the processor page in an unsandboxed popup.
     expect(iframe.getAttribute('sandbox')).toContain('allow-popups-to-escape-sandbox');
-    expect(iframe.title).toBe('VEXPay checkout');
+    expect(iframe.title).toBe('VEX Pay checkout');
   });
 
   it('sends the client secret only to the checkout origin, only after vexpay:ready', () => {
